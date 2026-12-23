@@ -1,0 +1,30 @@
+name: Test
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install tools on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tmux zsh shellcheck
+      - name: Install tools on macOS
+        if: runner.os == 'macOS'
+        run: |
+          command -v tmux || brew install tmux
+          command -v shellcheck || brew install shellcheck
+      - run: tmux -V
+      - run: make lint test
