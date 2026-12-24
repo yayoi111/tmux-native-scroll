@@ -1,89 +1,68 @@
 # tmux-native-scroll
 
-[English](README.md) · [MIT ライセンス](LICENSE) · [テスト](https://github.com/yayoi111/tmux-native-scroll/actions/workflows/test.yml)
+[English](README.md) · [MIT](LICENSE) · [テスト](https://github.com/yayoi111/tmux-native-scroll/actions/workflows/test.yml)
 
-ホイールの最初の1回から、tmux の履歴を1行ずつスクロールできます。分割した別のペインにポインターを移してスクロールしても、キーボードの入力先は変わりません。
+**Codex CLI を全画面のまま、tmux の操作で選択・スクロールできます。** 今見えている文字はそのままドラッグでコピー。上にスクロールすると、書きかけの入力欄を下に残して会話履歴を表示します。起動済みのローカル Codex でも使えます。
 
-| 上方向の入力回数 | 1回 | 2回 | 3回 | 4回 |
-| --- | ---: | ---: | ---: | ---: |
-| tmux 3.6b の標準設定で移動した行数 | 0 | 5 | 10 | 15 |
-| tmux-native-scroll で移動した行数 | 1 | 2 | 3 | 4 |
-
-最初の入力でコピーモードに入ると同時に、画面が動きます。最下部まで戻すと、そのまま入力を再開できます。スクロール処理は tmux 内で完結し、常駐プロセスやタイマーは使いません。慣性は端末側の入力に従い、画面は行単位で動きます。
+| 操作 | 動作 |
+| --- | --- |
+| 今の画面でドラッグ | いつもの tmux のコピーモードで選択 |
+| Codex ペイン上で上スクロール、または `prefix + [` | 入力欄の上に会話履歴を開く |
+| ホイールを上下 | 初期設定ではイベントごとに 1 行移動 |
+| vi モードで `?` → 検索語 → Enter | 古いメッセージに向かって検索 |
+| 履歴をドラッグ、または範囲選択して `y` か Enter | 選択した文字を元の tmux バッファにコピーして閉じる |
+| `q`、または選択前に一番下までスクロール | Codex に戻る |
 
 ## インストール
 
-**tmux 3.4 以上**と、ホイール入力を送れる端末が必要です。vi と emacs の両方のコピーモードに対応しています。
+macOS または Linux で tmux 3.4 以降、Python 3.9 以降、`ps`、全画面で動作するローカルの Codex CLI が必要です。履歴表示は Codex 0.179〜0.180 のローカル保存形式に依存します。
 
-[TPM](https://github.com/tmux-plugins/tpm) を使う場合、`~/.tmux.conf` の TPM 初期化行より前に以下を追加します。ホイールを割り当てる他のプラグインがあれば、その後に置いてください。
+[TPM](https://github.com/tmux-plugins/tpm) を使う場合、`~/.tmux.conf` のマウスを設定する他のプラグインの後、TPM の初期化行より前に次の 2 行を追加します。設定を再読込して **prefix + I**（大文字の i）を押します。
 
 ```tmux
 set -g mouse on
 set -g @plugin 'yayoi111/tmux-native-scroll'
 ```
 
-設定を再読み込みし、**prefix → I**（大文字のアイ）でインストールします。
-
 <details>
-<summary>手動でインストールする場合</summary>
+<summary>手動インストール</summary>
 
 ```sh
 git clone https://github.com/yayoi111/tmux-native-scroll.git ~/.tmux/tmux-native-scroll
 ```
 
-`~/.tmux.conf` の末尾に以下を追加します。
+次の 2 行を `~/.tmux.conf` の末尾に追加し、`tmux source-file ~/.tmux.conf` を実行します。
 
 ```tmux
 set -g mouse on
-source-file ~/.tmux/tmux-native-scroll/scroll.conf
+run-shell '~/.tmux/tmux-native-scroll/native-scroll.tmux'
 ```
-
-シェルで `tmux source-file ~/.tmux.conf` を実行すると、その場でホイール設定が反映されます。
 
 </details>
 
-## スクロールの調整
+## 設定
 
-シェルで `tmux set -g @native-scroll-lines 2` を実行すると、次の入力から2行ずつ動きます。好みの値を `~/.tmux.conf` に保存できます。
-
-```tmux
-set -g @native-scroll-lines 1
-```
-
-トラックパッドで細かく動かすなら **1**、ホイールなら **2〜3**、tmux 標準の移動幅なら **5** が目安です。1〜9 の整数を指定でき、未設定や無効な値では1行になります。
-
-## Codex と Claude Code で使う場合
-
-全画面アプリの内部だけに保存された履歴は、tmux からは検索できません。次のように起動すると、会話を端末に出力して tmux の履歴に残せます。
+シェルから切り替えられます。設定を保存するには `set -g` 以降を `~/.tmux.conf` に記載してください。
 
 ```sh
-codex --no-alt-screen
-CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 claude
+tmux set -g @native-scroll-codex off  # マウス操作を Codex に戻す
+tmux set -g @native-scroll-codex on   # tmux で操作する（初期値）
+tmux set -g @native-scroll-lines 2    # 次回から 2 行ずつ移動（1〜9、初期値 1）
 ```
 
-tmux 内の対話型 Bash または Zsh で自動適用するには、インストール先に合わせて以下のどちらか1行を `~/.bashrc` または `~/.zshrc` に追加します。
+対話型の Bash / Zsh でプラグイン内の `scroll.sh` を source すると、`tmux-scroll status`、`tmux-scroll on`、`tmux-scroll off` も使えます。
 
-```sh
-# TPM の場合
-source ~/.tmux/plugins/tmux-native-scroll/scroll.sh
-# 手動インストールの場合はこちらを有効にする
-# source ~/.tmux/tmux-native-scroll/scroll.sh
-```
+**v0.1 からの更新** — 今回から Codex 専用です。旧版のシェル関数が残っていれば新しいシェルを開くか、`command codex` で起動してください。起動済みのインライン表示はそのままです。旧版の全ペイン向けホイール設定が既存の tmux サーバーに残る場合は、元のキー設定を読み込むか、新しいサーバーでお試しください。
 
-新しいペインで普段どおり `codex` や `claude` を起動します。起動中のアプリの表示方式は変わりません。会話を続けるには、作業の区切りで終了してから同じプロジェクトで `codex resume` または `claude --resume` を実行してください。過去の会話はアプリが再表示した範囲で履歴に残ります。
+## 仕組みと制約
 
-- `tmux-scroll` で各ペインの状態を確認できます。`wheel=tmux  alt=0` が通常画面での目印です。
-- 1回だけ元のアプリ設定で起動するには `command codex` または `command claude` を使います。
-- 既存のエイリアスや関数を優先します。非対話シェルと tmux の外には適用しません。
-- [Codex の全画面専用機能](https://github.com/openai/codex/discussions/49129)は通常画面では利用できません。[Claude Code のバックグラウンドセッションへの接続](https://code.claude.com/docs/en/fullscreen)は常に全画面です。
-
-## 動作と制限
-
-- マウス入力を要求するアプリにはホイールを渡します。それ以外では全画面中でも [tmux 3.5a](https://github.com/tmux/tmux/blob/3.5a/key-bindings.c#L425) と同じように既存の履歴を読めます。履歴がないペインでは入力を妨げません。
-- ホイールでコピーモードに入り、スクロールだけをした場合は最下部で自動的に抜けます。選択や検索の後はキャンセルキー（vi モードなら `q`）で抜けます。
-- `root` の `WheelUpPane` と、`copy-mode`・`copy-mode-vi` の上下ホイール割り当てを変更します。キーボード、クリップボード、ドラッグ、履歴上限の設定は維持します。
-- 取り外すにはプラグインと読み込み行を削除し、新しいシェルを開きます。既存の tmux サーバーでは以前の割り当てを再設定するまで変更が残ります。
+- 全画面の `codex` ペインでは、通常のクリック、ドラッグ、ホイールを tmux が先に受け取ります。Codex のマウス追跡フラグは有効のままです。インラインの Codex、他のアプリ、機能をオフにした場合は、従来の割り当てを使います。
+- 全画面では過去の会話が tmux のスクロールバックに残らないことがあります。そこで入力欄の上に枠なしのポップアップを開き、一時的な tmux のコピーモードで履歴を表示します。vi / emacs の設定を引き継ぎ、キー割り当てには専用の設定を使います。
+- 履歴は**開いた時点の内容**です。開いている間はキー入力が履歴画面に届き、元の画面の再描画は止まります。Codex の処理は続くので、最新の内容を見るには一度閉じて開き直してください。
+- ローカルのプロセスを確認し、作業ディレクトリとペインのタイトルから `$CODEX_HOME/state_*.sqlite`（既定は `~/.codex` 配下）の会話を特定します。特定できないときは `/rename` で固有の名前を付け、標準のタイトル表示を使ってください。その場合も `prefix + [` で今見えている画面を選択できます。SSH の場合は Codex と同じホストの tmux に導入してください。
+- 対象の `sessions/` 内のログからユーザーと Codex の本文を表示します。ツール出力、画像、生成途中の文章は表示されないことがあります。末尾 64 MiB を読み、直近の本文約 2 MiB、スクロールバック最大 50,000 行を扱います。本文は一時的な tmux サーバーの標準入力に渡します。プラグインは会話の複製をファイルに保存せず、外部にも送信しません。
+- 選択した文字だけを元の tmux バッファに戻します。履歴画面は `set-clipboard` の設定に従い、`copy-command` が `pbcopy` または `wl-copy` の場合にも対応します。貼り付けのキー設定は変わりません。
 
 ## 開発
 
-Python 3.9 以上、tmux、Bash、Zsh があれば `make test` で検証できます。専用の tmux サーバーにホイール入力を送り、CLI の呼び出しにはテスト用のコマンドを使います。`make lint` には ShellCheck も必要です。
+実行時の依存に加えて Bash、Zsh、ShellCheck、C コンパイラを用意し、`make lint test` を実行します。テスト用の疑似端末と模擬 Codex、架空の会話データを使い、実際の tmux クライアントにマウス操作とキー入力を送ります。

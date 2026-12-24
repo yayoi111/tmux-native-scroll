@@ -1,6 +1,9 @@
 """Drive a real tmux client through a disposable pseudo-terminal."""
 
+from contextlib import closing
 import fcntl
+import json
+import sqlite3
 import os
 from pathlib import Path
 import pty
@@ -28,8 +31,10 @@ class ScrollTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(dir="/tmp")
         self.addCleanup(temp.cleanup)
-        socket = str(Path(temp.name) / "test.sock")
-        self.env = dict(os.environ, TERM="xterm-256color", SHELL="/bin/sh")
+        self.root = Path(temp.name).resolve()
+        socket = str(self.root / "test.sock")
+        self.env = dict(os.environ, TERM="xterm-256color", SHELL="/bin/sh",
+                        CODEX_HOME=str(self.root / "codex-home"))
         self.env.pop("TMUX", None)
         self.env.pop("TMUX_PANE", None)
         self.command = ["tmux", "-S", socket, "-f", "/dev/null"]
@@ -37,6 +42,7 @@ class ScrollTests(unittest.TestCase):
         self.addCleanup(self.tmux, "kill-server")
         self.tmux("set", "-g", "mouse", "on")
         self.tmux("setw", "-g", "mode-keys", "vi")
+        self.tmux("set", "-s", "set-clipboard", "off")
         self.tmux("run-shell", shlex.quote(str(ROOT / "native-scroll.tmux")))
         self.master, slave = pty.openpty()
         self.addCleanup(os.close, slave)
@@ -52,10 +58,12 @@ class ScrollTests(unittest.TestCase):
         self.drain(0.08)
 
     def drain(self, delay):
+        output = bytearray()
         end = time.monotonic() + delay
         while time.monotonic() < end:
             if select.select([self.master], [], [], max(0, end - time.monotonic()))[0]:
-                os.read(self.master, 65536)
+                output.extend(os.read(self.master, 65536))
+        return bytes(output)
 
     def wait_for(self, read, expected):
         end = time.monotonic() + 3
@@ -73,35 +81,6 @@ class ScrollTests(unittest.TestCase):
         expected = ":" if position is None else f"copy-mode:{position}"
         self.wait_for(lambda: self.state(pane), expected)
 
-    def test_steps_bursts_and_return_to_prompt(self):
-        for table in ("vi", "emacs"):
-            with self.subTest(table=table):
-                self.tmux("setw", "mode-keys", table)
-                self.wheel(UP, 1)
-                self.wheel(UP, 2)
-                self.wheel(DOWN, 1)
-                self.wheel(DOWN, None)
-                self.wheel(UP * 32, 32)
-                self.wheel(DOWN * 32, None)
-
-    def test_reload_and_live_setting(self):
-        self.tmux("source-file", str(ROOT / "scroll.conf"))
-        self.tmux("set", "-g", "@native-scroll-lines", "3")
-        self.wheel(UP, 3)
-        self.wheel(UP, 6)
-        self.wheel(DOWN, 3)
-        self.tmux("set", "-g", "@native-scroll-lines", "bad")
-        self.wheel(DOWN, 2)
-        self.wheel(DOWN * 2, None)
-
-    def test_pane_under_pointer_keeps_keyboard_focus_elsewhere(self):
-        self.tmux("split-window", "-h", HISTORY)
-        self.wheel(UP * 4, 4)
-        self.assertEqual(self.state("%1"), ":")
-        self.assertEqual(self.tmux("display", "-p", "#{pane_id}"), "%1")
-        self.wheel(DOWN * 4, None)
-        self.assertEqual(self.tmux("display", "-p", "#{pane_id}"), "%1")
-
     def test_mouse_reporting_application_receives_wheel(self):
         # Echo the actual bytes as decimal values, avoiding any dependency on Vim.
         app = (
@@ -117,12 +96,114 @@ class ScrollTests(unittest.TestCase):
         )
         self.assertEqual(self.state("%1"), ":")
 
-    def test_alt_screen_without_mouse(self):
-        self.tmux("new-window", r"seq 1 500; printf '\033[?1049h'; sleep 60")
-        self.wait_for(lambda: self.tmux("display", "-p", "#{alternate_on}"), "1")
-        self.wheel(UP, 1, "%1")
-        self.wheel(DOWN, None, "%1")
+    def test_normal_shell_retains_tmux_wheel(self):
+        self.wheel(UP, 0)
+        self.wheel(UP, 5)
+        self.wheel(DOWN, None)
 
-    def test_no_history_does_not_trap_input(self):
-        self.tmux("new-window", "sleep 60")
-        self.wheel(UP * 2, None, "%1")
+    def test_custom_binding_survives_install_and_reload(self):
+        self.tmux("bind", "-T", "root", "WheelUpPane", "set", "-g", "@original", "hit")
+        for _ in range(2):
+            self.tmux("run-shell", shlex.quote(str(ROOT / "native-scroll.tmux")))
+        os.write(self.master, UP)
+        self.wait_for(lambda: self.tmux("show", "-gqv", "@original"), "hit")
+        self.assertEqual(self.tmux("list-keys", "-T", "root", "WheelUpPane")
+                         .count("@native-scroll-codex"), 1)
+
+    def fixture(self, split=False):
+        home = Path(self.env["CODEX_HOME"])
+        (home / "sessions").mkdir(parents=True)
+        uid = "12345678-0000-0000-1111-0123456789ab"
+        file = home / "sessions" / f"rollout-{uid}.jsonl"
+        with closing(sqlite3.connect(home / "state_5.sqlite")) as db:
+            db.execute("CREATE TABLE threads (id, rollout_path, cwd, name, archived)")
+            db.execute("INSERT INTO threads VALUES (?, ?, ?, 'fixture', 0)",
+                       (uid, str(file), str(self.root)))
+            db.commit()
+        with file.open("w") as stream:
+            for i in range(120):
+                item = {"type": "AgentMessage", "content": [{"type": "Text", "text": f"Check-{i:03}"}]}
+                payload = {"type": "item_completed", "item": item}
+                print(json.dumps({"type": "event_msg", "payload": payload}), file=stream)
+        # A real foreground process named codex with a fake screen and a PTY.
+        subprocess.run(["cc", str(ROOT / "tests/fixture.c"), "-o", str(self.root / "codex")],
+                       check=True)
+        command = ["split-window", "-h"] if split else ["new-window"]
+        self.tmux(*command, "-c", str(self.root), "exec ./codex")
+        self.tmux("select-pane", "-T", "fixture")
+        self.wait_for(lambda: self.tmux("display", "-p", "#{mouse_any_flag}"), "1")
+        self.drain(0.1)
+
+    def expect(self, marker):
+        data = b""
+        end = time.monotonic() + 5
+        while marker not in data and time.monotonic() < end:
+            data += self.drain(0.07)
+        self.assertTrue(marker in data, f"Expected {marker!r} in terminal output, tail={data[-320:]!r}")
+        return data
+
+    def test_hovered_codex_in_split_preserves_keyboard_focus(self):
+        self.fixture(split=True)
+        self.tmux("select-pane", "-t", "%0")
+        self.tmux("set", "-g", "@native-scroll-lines", "2")
+        self.drain(0.05)
+        os.write(self.master, UP.replace(b";10;", b";75;") * 3)
+        self.expect(b"[6/")
+        os.write(self.master, b"q")
+        self.expect(b"Draft stays here")
+        self.assertEqual(self.tmux("display", "-p", "#{pane_id}"), "%0")
+        self.assertEqual(self.state(), ":")
+        self.assertFalse((self.root / "received").exists())
+
+    def test_unknown_title_uses_visible_copy_mode(self):
+        self.fixture()
+        self.tmux("select-pane", "-T", "no match")
+        os.write(self.master, b"\x02[")
+        self.wait_for(lambda: self.state("%1"), "copy-mode:0")
+        self.assertFalse((self.root / "received").exists())
+
+    def test_history_scroll_search_copy_and_return(self):
+        self.fixture()
+        os.write(self.master, UP * 4)
+        self.expect(b"[4/")
+        os.write(self.master, DOWN * 4)
+        self.expect(b"Draft stays here")
+        self.wait_for(lambda: self.tmux("show", "-pqv", "@native-scroll-pending"), "")
+        os.write(self.master, b"\x02[")
+        self.expect(b"Check-119")
+        os.write(self.master, b"?")
+        self.expect(b"search up")
+        os.write(self.master, b"Check-020\r")
+        self.expect(b"Check-019")
+        os.write(self.master, b"V")
+        self.drain(0.1)
+        os.write(self.master, b"y")
+        self.expect(b"Draft stays here")
+        self.wait_for(lambda: self.tmux("list-buffers", "-F", "#{buffer_name}"), "buffer0")
+        self.assertEqual(self.tmux("show-buffer"), "Check-020")
+        self.assertFalse((self.root / "received").exists())
+
+    def test_drag_and_bypass(self):
+        self.fixture()
+        for event in (b"\x1b[<0;1;1M", b"\x1b[<32;3;1M", b"\x1b[<32;7;1M", b"\x1b[<0;7;1m"):
+            os.write(self.master, event)
+            self.drain(0.07)
+        self.assertIn("Visibl", self.tmux("show-buffer"))
+        log = self.root / "received"
+        self.assertFalse(log.exists())
+        self.tmux("set", "-g", "@native-scroll-codex", "off")
+        os.write(self.master, UP + DOWN)
+        self.wait_for(lambda: log.read_bytes() if log.exists() else b"", UP + DOWN)
+
+    def test_drag_inside_history_in_emacs_mode(self):
+        self.fixture()
+        self.tmux("setw", "mode-keys", "emacs")
+        os.write(self.master, UP * 3)
+        self.expect(b"[3/")
+        # Messages occupy three lines each. Row 16 contains Check-117.
+        for event in (b"\x1b[<0;1;16M", b"\x1b[<32;3;16M", b"\x1b[<32;10;16M", b"\x1b[<0;10;16m"):
+            os.write(self.master, event)
+            self.drain(0.08)
+        self.wait_for(lambda: self.tmux("list-buffers", "-F", "#{buffer_name}"), "buffer0")
+        self.assertEqual(self.tmux("show-buffer"), "Check-117")
+        self.assertFalse((self.root / "received").exists())
