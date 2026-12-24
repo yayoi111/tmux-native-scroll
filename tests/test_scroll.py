@@ -110,6 +110,24 @@ class ScrollTests(unittest.TestCase):
         self.assertEqual(self.tmux("list-keys", "-T", "root", "WheelUpPane")
                          .count("@native-scroll-codex"), 1)
 
+    def test_upgrade_existing_reader_bindings(self):
+        from scripts import install
+        for key, command in (("WheelUpPane", install.UP), ("WheelDownPane", install.DOWN),
+                             ("[", install.PREFIX["["])):
+            target = "prefix '[' if-shell -F" if key == "[" else f"root {key} if-shell -F -t ="
+            legacy = (f"bind-key -T {target} '{install.ACTIVE}' "
+                      f"{{ {command} }} {{ set-option -g @original '{key}' }}\n")
+            subprocess.run([*self.command, "source-file", "-"], input=legacy,
+                           text=True, env=self.env, check=True)
+        for _ in range(2):
+            self.tmux("run-shell", shlex.quote(str(ROOT / "native-scroll.tmux")))
+        for key, data in (("WheelUpPane", UP), ("WheelDownPane", DOWN), ("[", b"\x02[")):
+            binding = self.tmux("list-keys", "-T", "prefix" if key == "[" else "root", key)
+            self.assertEqual(binding.count("@native-scroll-wheel"), 1)
+            self.assertEqual(binding.count("@native-scroll-codex"), 1)
+            os.write(self.master, data)
+            self.wait_for(lambda: self.tmux("show", "-gqv", "@original"), key)
+
     def fixture(self, split=False):
         home = Path(self.env["CODEX_HOME"])
         (home / "sessions").mkdir(parents=True)
@@ -143,9 +161,25 @@ class ScrollTests(unittest.TestCase):
         self.assertTrue(marker in data, f"Expected {marker!r} in terminal output, tail={data[-320:]!r}")
         return data
 
+    def test_live_wheel_only_forwards_scroll_to_hovered_codex(self):
+        self.fixture(split=True)
+        self.tmux("select-pane", "-t", "%1", "-T", "unmatched")
+        self.tmux("select-pane", "-t", "%0")
+        before = self.tmux("capture-pane", "-pt", "%1")
+        events = UP * 6 + DOWN * 3
+        offset = int(self.tmux("display", "-pt", "%1", "#{pane_left}"))
+        os.write(self.master, events.replace(b";10;", f";{offset + 10};".encode()))
+        log = self.root / "received"
+        self.wait_for(lambda: log.read_bytes() if log.exists() else b"", events)
+        self.assertEqual(self.tmux("show", "-pqv", "-t", "%1", "@native-scroll-pending"), "")
+        self.assertEqual(self.tmux("display", "-p", "#{pane_id}"), "%0")
+        self.assertEqual(self.tmux("capture-pane", "-pt", "%1"), before)
+        self.assertEqual(self.state("%1"), ":")
+
     def test_hovered_codex_in_split_preserves_keyboard_focus(self):
         self.fixture(split=True)
         self.tmux("select-pane", "-t", "%0")
+        self.tmux("set", "-g", "@native-scroll-wheel", "reader")
         self.tmux("set", "-g", "@native-scroll-lines", "2")
         self.drain(0.05)
         os.write(self.master, UP.replace(b";10;", b";75;") * 3)
@@ -158,6 +192,7 @@ class ScrollTests(unittest.TestCase):
 
     def test_unknown_title_uses_visible_copy_mode(self):
         self.fixture()
+        self.tmux("set", "-g", "@native-scroll-wheel", "reader")
         self.tmux("select-pane", "-T", "no match")
         os.write(self.master, b"\x02[")
         self.wait_for(lambda: self.state("%1"), "copy-mode:0")
@@ -165,6 +200,7 @@ class ScrollTests(unittest.TestCase):
 
     def test_history_scroll_search_copy_and_return(self):
         self.fixture()
+        self.tmux("set", "-g", "@native-scroll-wheel", "reader")
         os.write(self.master, UP * 4)
         self.expect(b"[4/")
         os.write(self.master, DOWN * 4)
@@ -183,6 +219,10 @@ class ScrollTests(unittest.TestCase):
         self.wait_for(lambda: self.tmux("list-buffers", "-F", "#{buffer_name}"), "buffer0")
         self.assertEqual(self.tmux("show-buffer"), "Check-020")
         self.assertFalse((self.root / "received").exists())
+        self.tmux("set", "-g", "@native-scroll-wheel", "live")
+        os.write(self.master, b"\x02[")
+        self.wait_for(lambda: self.state("%1"), "copy-mode:0")
+        self.assertIn("Visible text", self.tmux("capture-pane", "-p"))
 
     def test_drag_and_bypass(self):
         self.fixture()
@@ -198,6 +238,7 @@ class ScrollTests(unittest.TestCase):
 
     def test_drag_inside_history_in_emacs_mode(self):
         self.fixture()
+        self.tmux("set", "-g", "@native-scroll-wheel", "reader")
         self.tmux("setw", "mode-keys", "emacs")
         os.write(self.master, UP * 3)
         self.expect(b"[3/")

@@ -22,12 +22,16 @@ class ShellTests(unittest.TestCase):
                         codex
                         tmux-scroll off
                         tmux-scroll on
+                        tmux-scroll live
+                        tmux-scroll reader
                     """
                     result = subprocess.run([*shell, "-ic", command], env=env,
                                             capture_output=True, text=True, check=True)
                     self.assertIn("existing", result.stdout)
                     self.assertIn("set-option -g @native-scroll-codex off", result.stdout)
                     self.assertIn("set-option -g @native-scroll-codex on", result.stdout)
+                    self.assertIn("set-option -g @native-scroll-wheel live", result.stdout)
+                    self.assertIn("set-option -g @native-scroll-wheel reader", result.stdout)
                     for opts in (["-c"], ["-ic"]):
                         script = ('unset TMUX; ' if opts == ["-ic"] else '') + \
                                  'source "$PLUGIN"; ! typeset -f tmux-scroll'

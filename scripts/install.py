@@ -14,6 +14,7 @@ ACTIVE = ("#{&&:#{==:#{b:pane_current_command},codex},"
           "#{&&:#{alternate_on},#{&&:#{==:#{pane_in_mode},0},"
           "#{!=:#{@native-scroll-codex},off}}}}")
 READER = "python3 -I #{q:@native-scroll-reader} #{pane_id} #{q:client_name}"
+USE_READER = "#{==:#{@native-scroll-wheel},reader}"
 PENDING = "@native-scroll-pending"
 COUNT = "#{" + PENDING + "}"
 LOADING = "#{!=:" + COUNT + ",}"
@@ -33,9 +34,18 @@ DOWN = f"""
         set-option -pF -t = {PENDING} '{DEC}'
     }}
 """
+
+
+def wheel_action(history):
+    # Only the wheel goes to the live transcript. Avoid opening a second
+    # surface or starting a shell on the high-frequency input path.
+    return (f"if-shell -F -t = '{USE_READER}' "
+            f"{{ {history} }} {{ send-keys -M -t = }}")
+
+
 ROOT = {
-    "WheelUpPane": UP,
-    "WheelDownPane": DOWN,
+    "WheelUpPane": wheel_action(UP),
+    "WheelDownPane": wheel_action(DOWN),
     "MouseDown1Pane": "select-pane -t =",
     "MouseUp1Pane": "",
     "MouseDown2Pane": "select-pane -t =",
@@ -51,6 +61,24 @@ ROOT = {
 PREFIX = {"[": f"run-shell -b '{READER} key'"}
 
 
+def original_action(key, previous):
+    """Recover the user's fallback on a v0.2 upgrade. Skip current bindings."""
+    if "@native-scroll-codex" not in previous:
+        return previous
+    if "@native-scroll-wheel" in previous:
+        return None
+    # tmux prints the old wheel action as nested if-shells, and the old
+    # keyboard reader as one if-shell. The last branch is the user's action.
+    if key in ("WheelUpPane", "WheelDownPane") and PENDING in previous:
+        separator = " } } { "
+    elif key == "[" and "@native-scroll-reader" in previous:
+        separator = " } { "
+    else:
+        return None
+    _, boundary, fallback = previous.partition(separator)
+    return fallback[:-2] if boundary and fallback.endswith(" }") else None
+
+
 def install():
     # list-keys renders commands that tmux can parse again. Preserve the old
     # action in the false branch, including custom bindings and tmux defaults.
@@ -61,13 +89,15 @@ def install():
             match = re.search(r"^bind-key\s+(-r\s+)?-T\s+" + table + r"\s+" + re.escape(key)
                               + r"\s+(.+)$", current, re.MULTILINE)
             repeat = "-r " if match and match.group(1) else ""
-            previous = match.group(2) if match else "send-keys -M" if table == "root" else ""
-            if "@native-scroll-codex" in previous:
+            default = "send-keys -M" if table == "root" else ""
+            previous = original_action(key, match.group(2) if match else default)
+            if previous is None:
                 continue
             target = "-t =" if table == "root" else ""
+            active = ACTIVE if table == "root" else "#{&&:" + ACTIVE + "," + USE_READER + "}"
             previous = previous.replace(r" \; ", " ; ")
             lines.append(
-                f"bind-key {repeat}-T {table} '{key}' if-shell -F {target} '{ACTIVE}' "
+                f"bind-key {repeat}-T {table} '{key}' if-shell -F {target} '{active}' "
                 f"{{ {command} }} {{ {previous} }}\n"
             )
     tmux("set", "-g", "@native-scroll-reader", str(Path(__file__).with_name("reader.py")))
