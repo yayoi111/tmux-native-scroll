@@ -43,20 +43,61 @@ OVER_FOOTER = ("#{&&:#{mouse_any_flag},#{&&:#{mouse_sgr_flag},"
                "#{e|>=:#{mouse_y},#{e|-:#{pane_height},8}}}}}}")
 
 
-def wheel_action(history, button):
+def live_wheel(button):
     # Codex ignores wheel reports outside the transcript. Re-address those
     # to column 4, row 3, but only when the pane has enabled SGR mouse input.
     report = f"\x1b[<{button};4;3M"
     packet = " ".join(f"{byte:02x}" for byte in report.encode("ascii"))
+    return (f"if-shell -F -t = '{OVER_FOOTER}' "
+            f"{{ send-keys -H -t = {packet} }} {{ send-keys -M -t = }}")
+
+
+def wheel_action(history, button):
     return (f"if-shell -F -t = '{USE_READER}' {{ {history} }} "
-            f"{{ if-shell -F -t = '{OVER_FOOTER}' "
-            f"{{ send-keys -H -t = {packet} }} {{ send-keys -M -t = }} }}")
+            f"{{ {live_wheel(button)} }}")
+
+
+# copy-mode shows the shell history above the alternate screen. Exit it
+# before forwarding the *same* wheel event, unless text is being selected.
+IN_COPY = ("#{&&:#{==:#{b:pane_current_command},codex},"
+           "#{&&:#{alternate_on},#{&&:#{==:#{pane_mode},copy-mode},"
+           "#{&&:#{mouse_any_flag},#{&&:#{!=:#{@native-scroll-codex},off},"
+           "#{!=:#{@native-scroll-wheel},reader}}}}}}")
+SELECTING = "#{||:#{selection_active},#{selection_present}}"
+
+
+def copy_wheel(button):
+    return (f"if-shell -F -t = '{SELECTING}' {{ }} "
+            f"{{ send-keys -X -t = cancel ; {live_wheel(button)} }}")
+
+
+# tmux's built-in copy-mode -M starts an auto-scroll timer at the top edge.
+# If there is shell history above Codex, anchor the cursor on mouse-down
+# and extend the selection with the copy-mode commands instead. Sending a
+# mouse key without coordinates starts a keyboard selection (no drag timer).
+BOUNDED = ("#{&&:#{history_size},#{&&:#{mouse_any_flag},"
+           "#{!=:#{@native-scroll-wheel},reader}}}")
+ANCHOR = ("select-pane -Z -t = ; "
+          f"if-shell -F -t = '{BOUNDED}' "
+          "{ copy-mode -H -t = ; send-keys -X -t = clear-selection }")
+COPY = {
+    "WheelUpPane": copy_wheel(64),
+    "WheelDownPane": copy_wheel(65),
+    "MouseDown1Pane": ("if-shell -F '#{==:#{mouse_x},}' "
+                       "{ send-keys -X begin-selection } "
+                       "{ select-pane -Z -t = ; send-keys -X -t = clear-selection }"),
+    "MouseDrag1Pane": ("if-shell -F -t = '#{==:#{selection_active},0}' "
+                       "{ send-keys -t = MouseDown1Pane } ; "
+                       "send-keys -X -t = rectangle-off"),
+    "MouseUp1Pane": "send-keys -X -t = cancel",
+}
 
 
 ROOT = {
     "WheelUpPane": wheel_action(UP, 64),
     "WheelDownPane": wheel_action(DOWN, 65),
-    "MouseDown1Pane": "select-pane -t =",
+    "MouseDown1Pane": ANCHOR,
+    "SecondClick1Pane": "",
     "MouseUp1Pane": "",
     "MouseDown2Pane": "select-pane -t =",
     "MouseUp2Pane": "",
@@ -72,7 +113,7 @@ PREFIX = {"[": f"run-shell -b '{READER} key'"}
 
 
 def original_action(key, previous):
-    """Recover the user's fallback on a v0.2 upgrade. Skip current bindings."""
+    """Recover the user's fallback on upgrade. Skip current bindings."""
     if "@native-scroll-codex" not in previous:
         return previous
     # Only replace the plugin action on upgrade. The final branch holds
@@ -82,6 +123,9 @@ def original_action(key, previous):
             return None
         separator = (" } { send-keys -M -t = } } { " if USE_READER in previous
                      else " } } { ")
+    elif key == "MouseDown1Pane" and previous.startswith(
+            f'if-shell -F -t = "{ACTIVE}" {{ select-pane -t = }} {{ '):
+        separator = " } { "
     elif key == "[" and "@native-scroll-reader" in previous and USE_READER not in previous:
         separator = " } { "
     else:
@@ -94,7 +138,12 @@ def install():
     # list-keys renders commands that tmux can parse again. Preserve the old
     # action in the false branch, including custom bindings and tmux defaults.
     lines = []
-    for table, mapping in [("root", ROOT), ("prefix", PREFIX)]:
+    for table, mapping, active in [
+        ("root", ROOT, ACTIVE),
+        ("prefix", PREFIX, "#{&&:" + ACTIVE + "," + USE_READER + "}"),
+        ("copy-mode", COPY, IN_COPY),
+        ("copy-mode-vi", COPY, IN_COPY),
+    ]:
         current = tmux("list-keys", "-T", table)
         for key, command in mapping.items():
             match = re.search(r"^bind-key\s+(-r\s+)?-T\s+" + table + r"\s+" + re.escape(key)
@@ -104,8 +153,7 @@ def install():
             previous = original_action(key, match.group(2) if match else default)
             if previous is None:
                 continue
-            target = "-t =" if table == "root" else ""
-            active = ACTIVE if table == "root" else "#{&&:" + ACTIVE + "," + USE_READER + "}"
+            target = "" if table == "prefix" else "-t ="
             previous = previous.replace(r" \; ", " ; ")
             lines.append(
                 f"bind-key {repeat}-T {table} '{key}' if-shell -F {target} '{active}' "

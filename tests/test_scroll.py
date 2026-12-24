@@ -142,7 +142,7 @@ class ScrollTests(unittest.TestCase):
             os.write(self.master, data)
             self.wait_for(lambda: self.tmux("show", "-gqv", "@original"), key)
 
-    def fixture(self, split=False):
+    def fixture(self, split=False, prior_history=False):
         home = Path(self.env["CODEX_HOME"])
         (home / "sessions").mkdir(parents=True)
         uid = "12345678-0000-0000-1111-0123456789ab"
@@ -161,10 +161,14 @@ class ScrollTests(unittest.TestCase):
         subprocess.run(["cc", str(ROOT / "tests/fixture.c"), "-o", str(self.root / "codex")],
                        check=True)
         command = ["split-window", "-h"] if split else ["new-window"]
-        self.tmux(*command, "-c", str(self.root), "exec ./codex")
+        # Leave the launch line immediately above the alternate screen.
+        setup = "printf 'previous output\\n~ > codex --flag\\n'; seq 1 23; " if prior_history else ""
+        self.tmux(*command, "-c", str(self.root), setup + "exec ./codex")
         self.tmux("select-pane", "-T", "fixture")
         self.wait_for(lambda: self.tmux("display", "-p", "#{mouse_any_flag}"), "1")
         self.assertEqual(self.tmux("display", "-p", "#{b:pane_current_command}"), "codex")
+        if prior_history:
+            self.assertIn("~ > codex --flag", self.tmux("capture-pane", "-p", "-S", "-1"))
         self.drain(0.1)
 
     def expect(self, marker):
@@ -200,6 +204,49 @@ class ScrollTests(unittest.TestCase):
         self.tmux("set", "-g", "@native-scroll-codex", "off")
         os.write(self.master, events)
         self.wait_for(log.read_bytes, expected + events)
+
+    def test_live_wheel_leaves_copy_mode_without_exposing_shell(self):
+        self.fixture(prior_history=True)
+        log = self.root / "received"
+        sent = b""
+        for mode, event in (("vi", UP), ("emacs", DOWN)):
+            self.tmux("setw", "mode-keys", mode)
+            os.write(self.master, b"\x02[")
+            self.wait_for(lambda: self.state("%1"), "copy-mode:0")
+            os.write(self.master, event * 3)
+            sent += event * 3
+            self.assertNotIn(b"codex --flag", self.drain(0.12))
+            self.wait_for(lambda: log.read_bytes() if log.exists() else b"", sent)
+            self.assertEqual(self.state("%1"), ":")
+
+        self.tmux("set", "-g", "@native-scroll-codex", "off")
+        self.tmux("copy-mode")
+        os.write(self.master, UP)
+        self.expect(b"codex --flag")
+        self.assertEqual(log.read_bytes(), sent)
+
+    def test_wheel_preserves_keyboard_selection(self):
+        self.fixture(prior_history=True)
+        self.tmux("copy-mode")
+        self.tmux("send", "-X", "begin-selection")
+        os.write(self.master, UP + DOWN)
+        self.drain(0.12)
+        self.assertEqual(self.state("%1"), "copy-mode:0")
+        self.assertEqual(self.tmux("display", "-p", "#{selection_active}"), "1")
+        self.assertFalse((self.root / "received").exists())
+
+    def test_drag_to_top_stays_on_the_current_screen(self):
+        self.fixture(prior_history=True)
+        for mode in ("vi", "emacs"):
+            self.tmux("setw", "mode-keys", mode)
+            for event in (b"\x1b[<0;10;5M", b"\x1b[<32;5;3M", b"\x1b[<32;1;1M", UP):
+                os.write(self.master, event)
+                self.assertNotIn(b"codex --flag", self.drain(0.09))
+            self.assertEqual(self.state("%1"), "copy-mode:0")
+            os.write(self.master, b"\x1b[<0;1;1m")
+            self.wait_for(lambda: self.state("%1"), ":")
+            self.assertEqual(self.tmux("show-buffer"), "Visible text")
+            self.assertFalse((self.root / "received").exists())
 
     def test_hovered_codex_in_split_preserves_keyboard_focus(self):
         self.fixture(split=True)

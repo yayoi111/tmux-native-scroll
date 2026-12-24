@@ -10,6 +10,8 @@
 | Drag, double-click or triple-click | Select text, a word or a line in tmux |
 | `prefix + [` | Keep your usual tmux binding, normally copy mode on the current screen |
 
+**Scroll first, then select.** If you entered copy mode without starting a selection, the first wheel event exits copy mode and scrolls the live conversation. A selection holds its position. Dragging to the top of the pane keeps earlier shell output out of the selection.
+
 Live scrolling forwards only vertical wheel events from these bindings. Ordinary clicks and drags stay in tmux. Live mode opens no popup, reads no session log and starts no process per wheel event. It also works with already running fullscreen Codex panes. Inline Codex and other applications retain their previous bindings.
 
 Codex may ignore wheel events over the composer. With SGR mouse reporting enabled, the plugin sends wheel events from the bottom eight rows to the conversation at column 4, row 3. This assumes a standard Codex layout. Very tall drafts and custom sidebars may place the conversation elsewhere.
