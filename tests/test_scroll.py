@@ -132,6 +132,7 @@ class ScrollTests(unittest.TestCase):
         self.tmux(*command, "-c", str(self.root), "exec ./codex")
         self.tmux("select-pane", "-T", "fixture")
         self.wait_for(lambda: self.tmux("display", "-p", "#{mouse_any_flag}"), "1")
+        self.assertEqual(self.tmux("display", "-p", "#{b:pane_current_command}"), "codex")
         self.drain(0.1)
 
     def expect(self, marker):

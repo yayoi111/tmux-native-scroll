@@ -9,8 +9,8 @@ def tmux(*args, data=None):
                           stdout=subprocess.PIPE).stdout
 
 
-# Match the actual target of a mouse event, not the keyboard's active pane.
-ACTIVE = ("#{&&:#{==:#{pane_current_command},codex},"
+# Linux tmux can preserve relative argv[0] paths such as ./codex.
+ACTIVE = ("#{&&:#{==:#{b:pane_current_command},codex},"
           "#{&&:#{alternate_on},#{&&:#{==:#{pane_in_mode},0},"
           "#{!=:#{@native-scroll-codex},off}}}}")
 READER = "python3 -I #{q:@native-scroll-reader} #{pane_id} #{q:client_name}"
