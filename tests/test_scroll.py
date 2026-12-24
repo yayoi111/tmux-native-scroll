@@ -111,11 +111,23 @@ class ScrollTests(unittest.TestCase):
                          .count("@native-scroll-codex"), 1)
 
     def test_upgrade_existing_reader_bindings(self):
+        self.check_upgrade(live=False)
+
+    def test_upgrade_existing_live_bindings(self):
+        self.check_upgrade(live=True)
+
+    def check_upgrade(self, live):
         from scripts import install
         for key, command in (("WheelUpPane", install.UP), ("WheelDownPane", install.DOWN),
                              ("[", install.PREFIX["["])):
             target = "prefix '[' if-shell -F" if key == "[" else f"root {key} if-shell -F -t ="
-            legacy = (f"bind-key -T {target} '{install.ACTIVE}' "
+            condition = install.ACTIVE
+            if live and key == "[":
+                condition = "#{&&:" + condition + "," + install.USE_READER + "}"
+            elif live:
+                command = (f"if-shell -F -t = '{install.USE_READER}' "
+                           f"{{ {command} }} {{ send-keys -M -t = }}")
+            legacy = (f"bind-key -T {target} '{condition}' "
                       f"{{ {command} }} {{ set-option -g @original '{key}' }}\n")
             subprocess.run([*self.command, "source-file", "-"], input=legacy,
                            text=True, env=self.env, check=True)
@@ -125,6 +137,8 @@ class ScrollTests(unittest.TestCase):
             binding = self.tmux("list-keys", "-T", "prefix" if key == "[" else "root", key)
             self.assertEqual(binding.count("@native-scroll-wheel"), 1)
             self.assertEqual(binding.count("@native-scroll-codex"), 1)
+            if key != "[":
+                self.assertEqual(binding.count("mouse_sgr_flag"), 1)
             os.write(self.master, data)
             self.wait_for(lambda: self.tmux("show", "-gqv", "@original"), key)
 
@@ -175,6 +189,17 @@ class ScrollTests(unittest.TestCase):
         self.assertEqual(self.tmux("display", "-p", "#{pane_id}"), "%0")
         self.assertEqual(self.tmux("capture-pane", "-pt", "%1"), before)
         self.assertEqual(self.state("%1"), ":")
+
+    def test_live_wheel_redirects_composer_and_footer_only(self):
+        self.fixture()
+        events = (UP + b"\x1b[<64;80;21M" + b"\x1b[<65;4;24M" + DOWN)
+        expected = (UP + b"\x1b[<64;4;3M" + b"\x1b[<65;4;3M" + DOWN)
+        log = self.root / "received"
+        os.write(self.master, events)
+        self.wait_for(lambda: log.read_bytes() if log.exists() else b"", expected)
+        self.tmux("set", "-g", "@native-scroll-codex", "off")
+        os.write(self.master, events)
+        self.wait_for(log.read_bytes, expected + events)
 
     def test_hovered_codex_in_split_preserves_keyboard_focus(self):
         self.fixture(split=True)

@@ -6,11 +6,13 @@
 
 | Action | Default behavior |
 | --- | --- |
-| Wheel over the conversation | Scroll the Codex pane under the pointer |
+| Wheel over the conversation or prompt | Scroll the conversation in the Codex pane under the pointer |
 | Drag, double-click or triple-click | Select text, a word or a line in tmux |
 | `prefix + [` | Keep your usual tmux binding, normally copy mode on the current screen |
 
 Live scrolling forwards only vertical wheel events from these bindings. Ordinary clicks and drags stay in tmux. Live mode opens no popup, reads no session log and starts no process per wheel event. It also works with already running fullscreen Codex panes. Inline Codex and other applications retain their previous bindings.
+
+Codex may ignore wheel events over the composer. With SGR mouse reporting enabled, the plugin sends wheel events from the bottom eight rows to the conversation at column 4, row 3. This assumes a standard Codex layout. Very tall drafts and custom sidebars may place the conversation elsewhere.
 
 ## Install
 

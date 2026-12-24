@@ -36,16 +36,26 @@ DOWN = f"""
 """
 
 
-def wheel_action(history):
-    # Only the wheel goes to the live transcript. Avoid opening a second
-    # surface or starting a shell on the high-frequency input path.
-    return (f"if-shell -F -t = '{USE_READER}' "
-            f"{{ {history} }} {{ send-keys -M -t = }}")
+# The composer, activity line and footer can occupy the bottom eight rows.
+# mouse_y is pane-relative and zero based, including in a vertical split.
+OVER_FOOTER = ("#{&&:#{mouse_any_flag},#{&&:#{mouse_sgr_flag},"
+               "#{&&:#{e|>=:#{pane_width},4},#{&&:#{e|>=:#{pane_height},6},"
+               "#{e|>=:#{mouse_y},#{e|-:#{pane_height},8}}}}}}")
+
+
+def wheel_action(history, button):
+    # Codex ignores wheel reports outside the transcript. Re-address those
+    # to column 4, row 3, but only when the pane has enabled SGR mouse input.
+    report = f"\x1b[<{button};4;3M"
+    packet = " ".join(f"{byte:02x}" for byte in report.encode("ascii"))
+    return (f"if-shell -F -t = '{USE_READER}' {{ {history} }} "
+            f"{{ if-shell -F -t = '{OVER_FOOTER}' "
+            f"{{ send-keys -H -t = {packet} }} {{ send-keys -M -t = }} }}")
 
 
 ROOT = {
-    "WheelUpPane": wheel_action(UP),
-    "WheelDownPane": wheel_action(DOWN),
+    "WheelUpPane": wheel_action(UP, 64),
+    "WheelDownPane": wheel_action(DOWN, 65),
     "MouseDown1Pane": "select-pane -t =",
     "MouseUp1Pane": "",
     "MouseDown2Pane": "select-pane -t =",
@@ -65,13 +75,14 @@ def original_action(key, previous):
     """Recover the user's fallback on a v0.2 upgrade. Skip current bindings."""
     if "@native-scroll-codex" not in previous:
         return previous
-    if "@native-scroll-wheel" in previous:
-        return None
-    # tmux prints the old wheel action as nested if-shells, and the old
-    # keyboard reader as one if-shell. The last branch is the user's action.
+    # Only replace the plugin action on upgrade. The final branch holds
+    # the user's original binding, which may itself contain conditionals.
     if key in ("WheelUpPane", "WheelDownPane") and PENDING in previous:
-        separator = " } } { "
-    elif key == "[" and "@native-scroll-reader" in previous:
+        if OVER_FOOTER in previous:
+            return None
+        separator = (" } { send-keys -M -t = } } { " if USE_READER in previous
+                     else " } } { ")
+    elif key == "[" and "@native-scroll-reader" in previous and USE_READER not in previous:
         separator = " } { "
     else:
         return None
